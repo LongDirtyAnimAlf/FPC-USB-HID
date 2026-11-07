@@ -11,7 +11,6 @@ uses
   Windows,
   {$endif}
   SysUtils, Classes,
-  Contnrs,
   usb;
 
 type
@@ -48,8 +47,6 @@ type
   public
     MaxErrors:word;
 
-    ControllerBoards : TObjectList;
-
     constructor Create(aName:string);
     destructor Destroy;override;
 
@@ -70,7 +67,7 @@ implementation
 function TMyUSB.CheckVendorProduct(const VID,PID:word):boolean;
 const
   VENDORID_BASE                 = $04D8;
-  PRODUCTID_BASE                = $003F;
+  PRODUCTID_BASE                = $003E;
   VENDORID_ALT                  = $ABCD;
   PRODUCTID_ALT                 = $1234;
 begin
@@ -87,9 +84,6 @@ begin
   AppName:=aName;
   MaxErrors  := 2;
 
-  ControllerBoards:=TObjectList.Create;
-  ControllerBoards.OwnsObjects:=False;
-
   FDataSource:=TMyUSB.Create;
 end;
 
@@ -98,19 +92,7 @@ var
   Ctrl:TUSBController;
   I: integer;
 begin
-  for I := 1 to ControllerBoards.Count - 1 do
-  begin
-    if Assigned(ControllerBoards.Items[I]) then
-    begin
-      Ctrl := (ControllerBoards.Items[I] AS TUSBController);
-      Ctrl.Destroy;
-    end;
-    ControllerBoards.Items[I] := nil;
-  end;
-
   FDataSource.Destroy;
-
-  ControllerBoards.Destroy;
 end;
 
 procedure TDataDevice.SetEnabled(Value: Boolean);
@@ -132,88 +114,39 @@ end;
 
 procedure TDataDevice.UpdateUSBDevice(Sender: TObject;Board:TUSBController);
 var
-  error:boolean;
-  localboard:integer;
-  Ctrl:TUSBController;
+  localboard:word;
 begin
-  localboard:=1;
-  error:=false;
+  localboard:=0;
 
-  //if (Assigned(Board) AND Assigned(Board.HidCtrl)) then
   if Assigned(Board) then
   begin
-    //Board.DisableReadThreading;
-    // We might enable threaded reception of data
-    //Board.EnableReadThreading;
-    //Board.HidCtrl.ThreadSleepTime:=150; // 500 for Win64
+    // We perform a check
+    // If check fails, do not accept device !!
+    Board.Accepted:=false;
 
-    if Board.HidCtrl.IsPluggedIn then
+    if (NOT Board.FlagForRemoval) then
     begin
-      // Arrival
-      // Board arrival
+      Board.Accepted:=True;
 
-      // Find a free position, if any.
-      while ControllerBoards.Count>localboard do
+      localboard:=DataSource.USBMasterController.NumCheckedOutDevices;
+
+      if Assigned(DataSource.FindBoard(localboard)) then
       begin
-        if (NOT Assigned(ControllerBoards.Items[localboard])) then break;
-        Inc(localboard);
+        raise EUSBException.Create('USBboard to be added with boardnumber that is already taken !! Should never happen. Please check code !');
       end;
 
-      // Add a new free position if needed.
-      if (ControllerBoards.Count<=localboard) then
-      begin
-        while ControllerBoards.Count<=localboard do ControllerBoards.Add(nil);
-        localboard:=(ControllerBoards.Count-1);
-      end;
+      Board.BoardNumber:=localboard;
 
-      if (NOT Assigned(ControllerBoards.Items[localboard])) then
-      begin
-        AddInfo('Board ['+InttoStr(localboard)+'] accepted.');
-
-        // If we accept the board, its now ours
-        // So we are responsible for its lifetime also !!
-        Board.Accepted:=True;
-
-        // We might enable threaded reception of data
-        //Board.EnableShowReadThreading;
-
-        // Add databoard to the list of ControllerBoards
-        ControllerBoards.Items[localboard]:=Board;
-      end
-      else
-      begin
-        // In theory, we should never get her, but anyhow.
-        raise EUSBException.Create('Databoard already assigned. Should never happen. Please check code !');
-      end;
+      //Board.OnDataReceived:=OnDeviceData;
       if (Board.Accepted AND Assigned(FOnDeviceChange)) then FOnDeviceChange(Self,localboard);
     end
     else
     begin
       // Removal
-      localboard:=ControllerBoards.Count;
-      // Find the board with the right HID device
-      while localboard>0 do
-      begin
-        Dec(localboard);
-        Ctrl:=(ControllerBoards.Items[localboard] AS TUSBController);
-        if NOT Assigned(Ctrl) then continue;
-        if NOT Assigned(Ctrl.HidCtrl) then continue;
-        if (Ctrl.HidCtrl=Board.HidCtrl) then
-        begin
-          // Got you !!
-          Ctrl.Destroy;
-          Ctrl:=nil;
+      localboard:=Board.BoardNumber;
+      AddInfo('Board [#'+InttoStr(localboard)+'] removed.');
 
-          // Delete controller from list by setting nil
-          ControllerBoards.Items[localboard]:=nil;
-
-          AddInfo('Board [#'+InttoStr(localboard)+'] removed.');
-
-          if Assigned(FOnDeviceChange) then FOnDeviceChange(Self,-1*localboard);
-
-          break;
-        end;
-      end;
+      if Assigned(FOnDeviceChange) then FOnDeviceChange(Self,-1*localboard);
 
       if (localboard=0) then
       begin
@@ -240,9 +173,8 @@ var
 begin
   result:=true;
   if FEmulation then exit;
-  if (ControllerBoards.Count=0) then exit;
-  if (board>=ControllerBoards.Count) then exit;
-  Ctrl:=TUSBController(ControllerBoards.Items[board]);
+  if (DataSource.BoardCount=0) then exit;
+  Ctrl:=DataSource.FindBoard(board);
   if (NOT Assigned(Ctrl)) then exit;
   result:=(NOT Assigned(Ctrl.HidCtrl));
 end;
